@@ -4,7 +4,7 @@ Which add-on services do telecom customers buy, which ones go with lower churn, 
 
 This project answers that on IBM's public Telco Customer Churn dataset (7,043 customers, 7 add-on SKUs). It has three parts: SQL and pandas for attach rates, a scikit-learn model for churn risk, and a formula-driven Excel cost-benefit model for the offer.
 
-**Interactive dashboard:** `streamlit run app.py`. Use the risk-threshold slider and the assumption inputs to recalculate ROI, break-even and a 10,000-run Monte Carlo live. Its default view matches the Excel base case, and a test checks that.
+**Live demo: [sku-attach-roi-darpan.streamlit.app](https://sku-attach-roi-darpan.streamlit.app/)** (or run `streamlit run app.py`). Use the risk-threshold slider and the assumption inputs to recalculate ROI, break-even and a 10,000-run Monte Carlo live. Its default view matches the Excel base case, and a test checks that.
 
 ![Attach rate and churn by add-on](outputs/figures/attach_and_churn.png)
 
