@@ -1,0 +1,20 @@
+{
+  "customers": 7043,
+  "churn_rate": 0.2654,
+  "internet_customers": 5517,
+  "price_regression_r2": 0.9988,
+  "implied_prices": {
+    "PhoneService": 20.05,
+    "DSL": 25.05,
+    "FiberOptic": 50.01,
+    "MultipleLines": 5.01,
+    "OnlineSecurity": 5.01,
+    "OnlineBackup": 4.99,
+    "DeviceProtection": 5.02,
+    "TechSupport": 5.03,
+    "StreamingTV": 9.97,
+    "StreamingMovies": 9.96,
+    "intercept": -0.1
+  },
+  "biggest_churn_gap_sku": "OnlineSecurity"
+}

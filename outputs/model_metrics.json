@@ -1,0 +1,35 @@
+{
+  "models": {
+    "baseline (class prior)": {
+      "cv_auc_mean": 0.5,
+      "cv_auc_std": 0.0,
+      "test_auc": 0.5,
+      "test_pr_auc": 0.2652,
+      "test_top_decile_lift": 1.0
+    },
+    "logistic regression": {
+      "cv_auc_mean": 0.8443,
+      "cv_auc_std": 0.0148,
+      "test_auc": 0.8466,
+      "test_pr_auc": 0.6381,
+      "test_top_decile_lift": 2.79
+    },
+    "gradient boosting": {
+      "cv_auc_mean": 0.8442,
+      "cv_auc_std": 0.0148,
+      "test_auc": 0.8429,
+      "test_pr_auc": 0.6495,
+      "test_top_decile_lift": 2.85
+    }
+  },
+  "chosen_model": "logistic regression",
+  "oof_auc_all_customers": 0.845,
+  "logit_addon_coefficients": {
+    "OnlineSecurity_Yes": -0.206,
+    "OnlineBackup_Yes": -0.09,
+    "DeviceProtection_Yes": -0.03,
+    "TechSupport_Yes": -0.193,
+    "StreamingTV_Yes": 0.118,
+    "StreamingMovies_Yes": 0.123
+  }
+}
