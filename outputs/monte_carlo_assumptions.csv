@@ -1,0 +1,7 @@
+assumption,low,mode,high,why
+Uptake,0.3,0.5,0.7,No data on acceptance of a free add-on. Wide: 30-70% covers a weak and a strong campaign.
+Churn reduction,0.0,0.15,0.3,"The big unknown. Low end 0% = the offer does nothing (possible, since the churn gap is only an association). High end 30% stays well below the raw gap; the model's adjusted odds ratio (0.81) sits inside the range."
+Paid conversion,0.1,0.25,0.4,Unknown share who keep paying after the free months. Wide range.
+Gross margin,0.5,0.6,0.7,Telecom service margins are better known; narrower range.
+Cost to serve,0.2,0.3,0.4,Cost to serve a software add-on; moderate range.
+Campaign cost,4000.0,5000.0,6000.0,Campaign build cost is easy to quote in advance; narrow range.

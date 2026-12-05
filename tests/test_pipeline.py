@@ -60,3 +60,27 @@ def test_workbook_matches_python(df):
     seg = seg[(seg.Contract == "Month-to-month") & (seg.InternetService != "No")
               & (seg.OnlineSecurity == "No") & (seg.churn_risk >= 0.5)]
     assert wb["ROI Model"]["B6"].value == len(seg)
+
+
+def test_monte_carlo_base_case_matches_excel():
+    """The Python ROI rebuild must equal the Excel model before simulating."""
+    import monte_carlo as mc
+    rm = load_workbook(OUT / "Attach_Rate_ROI_Model.xlsx", data_only=True)["ROI Model"]
+    if rm["B20"].value is None:
+        pytest.skip("workbook not recalculated yet")
+    segs = mc.segments()
+    base = {k: v[1] for k, v in mc.ASSUMPTIONS.items()}
+    for name, col in [("targeted", "B"), ("untargeted", "C")]:
+        py = mc.roi(segs[name], base)
+        assert py["net"] == pytest.approx(rm[f"{col}20"].value, abs=0.01)
+        assert py["roi"] == pytest.approx(rm[f"{col}21"].value, abs=1e-6)
+
+
+def test_monte_carlo_is_reproducible():
+    import numpy as np
+    import monte_carlo as mc
+    a = mc.draw(np.random.default_rng(mc.SEED), 1000)
+    b = mc.draw(np.random.default_rng(mc.SEED), 1000)
+    assert all(np.array_equal(a[k], b[k]) for k in a)
+    for k, (lo, _, hi, _) in mc.ASSUMPTIONS.items():
+        assert a[k].min() >= lo and a[k].max() <= hi

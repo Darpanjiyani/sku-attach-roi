@@ -55,6 +55,52 @@ The offer: OnlineSecurity free for 6 months to month-to-month internet customers
 
 All workbook numbers are Excel formulas (`COUNTIFS`, `AVERAGEIFS`, `IFERROR`) over a `Customers` sheet and an `Inputs` sheet. If you change the risk threshold or any assumption, the model recalculates. There are 112 formulas and 0 errors.
 
+## Monte Carlo risk analysis
+
+The Excel model gives one answer from one set of guesses. `src/monte_carlo.py` replaces each guess with a range, draws **10,000 random scenarios** (seed 2026, so the results can be reproduced) and runs the same ROI math in every one. Both strategies are run in the *same* 10,000 scenarios, so the head-to-head comparison is fair.
+
+Before simulating, the script rebuilds the Excel formulas in Python and checks the base case against the workbook: targeted $30,869.06 / 265.9% and untargeted $39,870.31 / 236.4%, matching **to the cent**. If they ever differ, the script stops.
+
+**Ranges used** (triangular: the current Excel value is the most likely value, with hard minimum and maximum; edit `ASSUMPTIONS` at the top of the script):
+
+| Assumption | Range (min / most likely / max) | Why |
+|---|---|---|
+| Relative churn reduction | 0% / 15% / 30% | The real unknown. 0% allows for the offer doing nothing |
+| Uptake | 30% / 50% / 70% | No acceptance data for a free add-on |
+| Paid conversion | 10% / 25% / 40% | No data |
+| Cost to serve | 20% / 30% / 40% of price | Moderate uncertainty |
+| Gross margin | 50% / 60% / 70% | Better known for telecom; narrower |
+| Campaign cost | $4,000 / $5,000 / $6,000 | Easy to quote in advance; narrower |
+
+The free months (6), the value window (12 months) and the risk threshold (0.50) stay fixed. They are design choices, not guesses.
+
+![Monte Carlo net benefit](outputs/figures/monte_carlo_net_benefit.png)
+
+| | Model-targeted (1,466) | Untargeted (2,631) |
+|---|---|---|
+| Median net benefit (5th–95th pct) | $29,864 ($2,160 – $63,352) | $38,553 ($2,641 – $81,903) |
+| Median ROI (5th–95th pct) | 260% (20% – 531%) | 231% (17% – 477%) |
+| Median net per customer offered | $20.37 | $14.65 |
+| Chance the offer loses money | 3.3% | 3.6% |
+
+- **Targeted beats untargeted on net benefit per customer in 96.9% of scenarios, and on ROI in 96.0%.** Untargeted wins per customer only when the offer barely works (churn reduction of about 5% or less), and in 94% of those scenarios both strategies lose money.
+- **Untargeted earns more total net benefit in 95.8% of scenarios**, because it reaches 1,165 more customers. Choosing between them depends on whether budget efficiency or total dollars matters more.
+- **The offer loses money only when the true churn reduction is below about 5.5%.** So the 3.3% chance of loss mostly reflects how much of the assumed range falls below that level.
+
+![Tornado chart](outputs/figures/monte_carlo_tornado.png)
+
+**What drives the uncertainty:** each input was moved from its 5th to its 95th percentile with all other inputs held at base. That moves targeted net benefit by:
+- churn reduction: $56,496
+- uptake: $19,652
+- gross margin: $9,666
+- cost to serve: $3,019
+- campaign cost: $1,368
+- paid conversion: $1,217
+
+Rank correlation agrees: 0.93 for churn reduction, 0.31 for uptake, under 0.16 for the rest. Paid conversion barely matters because a $5 add-on over 6 paid months adds little next to the revenue of a saved customer. The results hold steady across random seeds: medians within about $500, and the chance of loss stays at 3.2–3.4%.
+
+**Honest limits:** the ranges are assumptions, not data, so the probabilities show what follows from those ranges. They are not measured risk. The same uptake and churn-reduction values are applied to both groups, although high-risk customers may respond differently. Most importantly, the churn-reduction effect still needs an **A/B test** to confirm. Since that one input drives most of the uncertainty, it is the first thing to measure.
+
 ## Assumptions and limits
 
 - **Inputs are assumptions, not data.** These include uptake (50%), relative churn reduction (15%), gross margin (60%), cost to serve (30% of add-on price), 12-month value window, 25% paid conversion and a $5,000 campaign cost. Each one sits in its own labeled cell on the `Inputs` sheet with a reason.
@@ -68,10 +114,11 @@ All workbook numbers are Excel formulas (`COUNTIFS`, `AVERAGEIFS`, `IFERROR`) ov
 pip install -r requirements.txt
 python src/get_data.py      # downloads the CSV into data/
 python src/run_all.py       # attach rates -> churn model -> Excel workbook
-pytest -q                   # 5 tests, including SQL vs pandas and Excel vs Python checks
+python src/monte_carlo.py   # 10,000-scenario risk analysis (needs the recalculated workbook)
+pytest -q                   # 7 tests, including SQL vs pandas, Excel vs Python, and Monte Carlo checks
 ```
 
-Excel recalculates the workbook when you open it. The Excel-vs-Python test needs calculated values, so it is skipped until the workbook has been opened and saved in Excel or recalculated with LibreOffice.
+Excel recalculates the workbook when you open it. The Excel-vs-Python checks (and `monte_carlo.py`) need calculated values, so the tests are skipped and the script stops until the workbook has been opened and saved in Excel or recalculated with LibreOffice.
 
 ## Layout
 
@@ -81,6 +128,7 @@ sql/attach_by_contract.sql    add-on bands by contract, ranked with a window fun
 src/attach_analysis.py        SQLite + pandas cross-check, SciPy chi-square, implied-price regression, chart
 src/churn_model.py            baseline vs logistic vs gradient boosting, out-of-fold risk scores, calibration
 src/build_roi_workbook.py     builds the formula-driven Excel model with openpyxl
+src/monte_carlo.py            Excel-matched ROI rebuild, 10,000-scenario simulation, tornado ranking
 tests/test_pipeline.py        data, SQL/pandas, model and workbook checks
 outputs/                      CSVs, metrics JSON, figures, Excel model
 ```
