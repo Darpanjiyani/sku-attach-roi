@@ -10,6 +10,7 @@ import altair as alt
 import numpy as np
 import pandas as pd
 import streamlit as st
+from scipy.stats import gaussian_kde
 
 ROOT = Path(__file__).resolve().parent
 sys.path.insert(0, str(ROOT / "src"))
@@ -84,11 +85,48 @@ st.markdown(
 st.caption("On a phone, tap » at the top left to open the inputs. Sidebar assumptions are guesses, not data. The churn-gap behind the offer is an association; "
            "its real effect needs an A/B test.")
 
-tab_roi, tab_mc, tab_attach = st.tabs(["ROI calculator", "Monte Carlo risk", "Attach rates"])
-
-
 def money(x):
     return f"-${abs(x):,.0f}" if x < 0 else f"${x:,.0f}"
+
+
+# Threshold curve (shared by the recommendation and the ROI tab)
+rows = []
+for th in np.round(np.arange(0.0, 0.86, 0.05), 2):
+    s_ = segment(th)
+    if s_["N"]:
+        r_ = roi(s_, a)
+        rows.append({"Risk cut-off": th, "Net benefit ($)": r_["net"], "ROI": r_["roi"], "Customers": s_["N"]})
+curve = pd.DataFrame(rows)
+best_net = curve.loc[curve["Net benefit ($)"].idxmax()]
+best_roi = curve.loc[curve["ROI"].idxmax()]
+
+
+# Monte Carlo (shared by the recommendation and the Monte Carlo tab)
+@st.cache_data
+def simulate(a_items: tuple, threshold: float, n_sims: int):
+    a_ = dict(a_items)
+    rng = np.random.default_rng(SEED)
+    draws, ranges = {}, []
+    for k, (lo, mode, hi, _) in ASSUMPTIONS.items():
+        half = (hi - lo) / 2
+        m = float(a_[k])
+        lo2, hi2 = max(m - half, 0.0), m + half
+        if k != "fixed":
+            hi2 = min(hi2, 1.0)
+        if hi2 <= lo2:
+            hi2 = lo2 + 1e-9
+        m = min(max(m, lo2), hi2)
+        draws[k] = rng.triangular(lo2, m, hi2, size=n_sims)
+        ranges.append({"Assumption": LABELS[k], "Low": lo2, "Most likely": m, "High": hi2})
+    sim = {**draws, "months": a_["months"], "horizon": a_["horizon"]}
+    return draws, ranges, roi(segment(threshold), sim), roi(segment(0.0), sim)
+
+
+n_sims = st.session_state.get("n_sims", 10_000)
+draws, ranges, t, u = simulate(tuple(sorted(a.items())), st.session_state.threshold, n_sims)
+loss_t, loss_u = float((t["net"] < 0).mean()), float((u["net"] < 0).mean())
+
+tab_roi, tab_mc, tab_attach = st.tabs(["ROI calculator", "Monte Carlo risk", "Attach rates"])
 
 
 # ------------------------------------------------------------------ ROI tab
@@ -98,6 +136,26 @@ with tab_roi:
         st.stop()
     rt, ru = roi(seg_t, a), roi(seg_u, a)
     bt, bu = break_even(seg_t, a), break_even(seg_u, a)
+
+    if best_net["Net benefit ($)"] <= 0:
+        st.error("**Recommendation:** under these assumptions no cut-off makes money. Don't run the offer; "
+                 "test the churn effect first.")
+    else:
+        worst = max(loss_t, loss_u)
+        th_now = st.session_state.threshold
+        risk = (f"At your current cut-off ({th_now:.2f}) or untargeted, the offer loses money in under "
+                f"{int(np.ceil(worst * 100))}% of simulated scenarios."
+                if worst < 0.05 else
+                f"Risk check at your current cut-off ({th_now:.2f}): the offer loses money in {loss_t:.0%} of "
+                f"simulated scenarios (untargeted: {loss_u:.0%}).")
+        st.success(
+            f"**Recommendation:** target at risk ≥ {best_roi['Risk cut-off']:.2f} for the best ROI "
+            f"({best_roi['ROI']:.0%}, {best_roi['Customers']:,.0f} customers). If the goal is total dollars, "
+            f"use ≥ {best_net['Risk cut-off']:.2f} ({money(best_net['Net benefit ($)'])}, "
+            f"{best_net['Customers']:,.0f} customers"
+            + (", almost the same as offering to everyone" if best_net["Customers"] >= 0.9 * seg_u["N"] else "")
+            + f"). {risk}  \n*Based on the sidebar assumptions, which are guesses until an A/B test measures the churn effect.*"
+        )
 
     for label, seg, r, be, other in [
         (f"Model-targeted (risk ≥ {st.session_state.threshold:.2f})", seg_t, rt, bt, ru),
@@ -116,27 +174,32 @@ with tab_roi:
                     help="Relative churn reduction among takers at which net benefit = 0")
 
     st.markdown("#### How the targeting cut-off changes the answer")
-    rows = []
-    for th in np.round(np.arange(0.0, 0.86, 0.05), 2):
-        s = segment(th)
-        if s["N"]:
-            r = roi(s, a)
-            rows.append({"Risk cut-off": th, "Net benefit ($)": r["net"], "ROI": r["roi"],
-                         "Customers": s["N"]})
-    curve = pd.DataFrame(rows)
+    st.caption("Dashed line = your current cut-off. Labeled points = the best cut-off for each goal.")
     rule = alt.Chart(pd.DataFrame({"x": [st.session_state.threshold]})).mark_rule(
-        color="black", strokeDash=[4, 3]).encode(x="x:Q")
+        color="grey", strokeDash=[4, 3]).encode(x="x:Q")
     base = alt.Chart(curve).encode(x=alt.X("Risk cut-off:Q", title="Risk cut-off"))
+
+    def best_mark(row, field, label, fmt, color):
+        d = pd.DataFrame([{"Risk cut-off": row["Risk cut-off"], field: row[field],
+                           "label": f"{label}: ≥ {row['Risk cut-off']:.2f} ({fmt(row[field])})"}])
+        pt = alt.Chart(d).mark_point(size=160, filled=True, color=color, stroke="black", strokeWidth=1).encode(
+            x="Risk cut-off:Q", y=f"{field}:Q")
+        txt = alt.Chart(d).mark_text(align="left", dx=10, dy=-12, fontWeight="bold", color=color).encode(
+            x="Risk cut-off:Q", y=f"{field}:Q", text="label:N")
+        return pt + txt
+
     c1, c2 = st.columns(2)
     c1.altair_chart((base.mark_line(point=True, color=BLUE).encode(
         y=alt.Y("Net benefit ($):Q", title="Net benefit ($)"),
-        tooltip=["Risk cut-off", alt.Tooltip("Net benefit ($)", format="$,.0f"), "Customers"]) + rule)
-        .properties(title="Net benefit: more customers, more total dollars", height=280),
+        tooltip=["Risk cut-off", alt.Tooltip("Net benefit ($)", format="$,.0f"), "Customers"]) + rule
+        + best_mark(best_net, "Net benefit ($)", "Most dollars", money, BLUE))
+        .properties(title="Net benefit: more customers, more total dollars", height=300),
         width="stretch")
     c2.altair_chart((base.mark_line(point=True, color=ORANGE).encode(
         y=alt.Y("ROI:Q", axis=alt.Axis(format="%")),
-        tooltip=["Risk cut-off", alt.Tooltip("ROI", format=".0%"), "Customers"]) + rule)
-        .properties(title="ROI: tighter targeting, better return per dollar", height=280),
+        tooltip=["Risk cut-off", alt.Tooltip("ROI", format=".0%"), "Customers"]) + rule
+        + best_mark(best_roi, "ROI", "Best ROI", lambda v: f"{v:.0%}", ORANGE))
+        .properties(title="ROI: tighter targeting, better return per dollar", height=300),
         width="stretch")
 
     with st.expander("Line-by-line calculation (same as the Excel 'ROI Model' sheet)"):
@@ -158,45 +221,46 @@ with tab_mc:
         "Each assumption becomes a triangular range centred on the sidebar value (same widths as "
         "`src/monte_carlo.py`). Both strategies run in the **same** random scenarios, so the comparison is fair."
     )
-    n_sims = st.select_slider("Simulations", [1_000, 5_000, 10_000], value=10_000)
-    rng = np.random.default_rng(SEED)
-    draws, ranges = {}, []
-    for k, (lo, mode, hi, _) in ASSUMPTIONS.items():
-        half = (hi - lo) / 2
-        m = float(a[k])
-        lo2, hi2 = max(m - half, 0.0), m + half
-        if k != "fixed":
-            hi2 = min(hi2, 1.0)
-        if hi2 <= lo2:
-            hi2 = lo2 + 1e-9
-        m = min(max(m, lo2), hi2)
-        draws[k] = rng.triangular(lo2, m, hi2, size=n_sims)
-        ranges.append({"Assumption": LABELS[k], "Low": lo2, "Most likely": m, "High": hi2})
-    sim = {**draws, "months": a["months"], "horizon": a["horizon"]}
-    t, u = roi(seg_t, sim), roi(seg_u, sim)
+    st.select_slider("Simulations", [1_000, 5_000, 10_000], value=10_000, key="n_sims")
 
-    c = st.columns(4)
+    c = st.columns(3)
     c[0].metric("Median net, targeted", money(np.median(t["net"])),
                 help=f"5th–95th pct: {money(np.percentile(t['net'], 5))} to {money(np.percentile(t['net'], 95))}")
-    c[1].metric("Chance of loss, targeted", f"{(t['net'] < 0).mean():.1%}")
-    c[2].metric("Chance of loss, untargeted", f"{(u['net'] < 0).mean():.1%}")
-    c[3].metric("Targeted wins per customer", f"{(t['per_customer'] > u['per_customer']).mean():.0%} of runs")
-    st.caption(f"Targeted 5th–95th pct: {money(np.percentile(t['net'], 5))} to "
-               f"{money(np.percentile(t['net'], 95))} · Untargeted: {money(np.percentile(u['net'], 5))} to "
-               f"{money(np.percentile(u['net'], 95))} · Untargeted wins on total net in "
-               f"{(u['net'] > t['net']).mean():.0%} of runs")
+    c[1].metric("Median net, untargeted", money(np.median(u["net"])),
+                help=f"5th–95th pct: {money(np.percentile(u['net'], 5))} to {money(np.percentile(u['net'], 95))}")
+    c[2].metric("Chance of loss", f"{loss_t:.1%} / {loss_u:.1%}", help="Targeted / untargeted")
+    c = st.columns(3)
+    c[0].metric("Targeted wins per customer", f"{(t['per_customer'] > u['per_customer']).mean():.0%} of runs")
+    c[1].metric("Targeted wins on ROI", f"{(t['roi'] > u['roi']).mean():.0%} of runs")
+    c[2].metric("Untargeted wins on total dollars", f"{(u['net'] > t['net']).mean():.0%} of runs")
+    st.caption(f"5th–95th percentile of net benefit: targeted {money(np.percentile(t['net'], 5))} to "
+               f"{money(np.percentile(t['net'], 95))}; untargeted {money(np.percentile(u['net'], 5))} to "
+               f"{money(np.percentile(u['net'], 95))}.")
 
+    lo_x = min(t["net"].min(), u["net"].min())
+    hi_x = max(t["net"].max(), u["net"].max())
+    grid = np.linspace(lo_x, hi_x, 240)
+    binw = (hi_x - lo_x) / 50
     hist = pd.concat([
-        pd.DataFrame({"Net benefit ($)": t["net"], "Strategy": "Model-targeted"}),
-        pd.DataFrame({"Net benefit ($)": u["net"], "Strategy": "Untargeted"}),
+        pd.DataFrame({"Net benefit ($)": grid,
+                      "Simulations": gaussian_kde(res["net"])(grid) * binw * len(res["net"]),
+                      "Strategy": name})
+        for res, name in [(t, "Model-targeted"), (u, "Untargeted")]
     ])
-    bars = alt.Chart(hist).mark_bar(opacity=0.55).encode(
-        x=alt.X("Net benefit ($):Q", bin=alt.Bin(maxbins=60), title="Net benefit ($)"),
-        y=alt.Y("count():Q", stack=None, title="Simulations"),
-        color=alt.Color("Strategy:N", scale=alt.Scale(range=[BLUE, ORANGE]), legend=alt.Legend(orient="top")))
-    zero = alt.Chart(pd.DataFrame({"x": [0]})).mark_rule(color="black", strokeDash=[4, 3], size=2).encode(x="x:Q")
-    st.altair_chart((bars + zero).properties(title="Net benefit across simulations (dashed = break-even)",
-                                             height=320), width="stretch")
+    color = alt.Color("Strategy:N", scale=alt.Scale(domain=["Model-targeted", "Untargeted"], range=[BLUE, ORANGE]),
+                      legend=alt.Legend(orient="top", title=None))
+    hbase = alt.Chart(hist).encode(
+        x=alt.X("Net benefit ($):Q", title="Net benefit ($)", axis=alt.Axis(format="$,.0f")),
+        y=alt.Y("Simulations:Q", title=f"Simulations per ${binw:,.0f} range"), color=color)
+    curves = hbase.mark_line(strokeWidth=3)
+    meds = pd.DataFrame({"x": [np.median(t["net"]), np.median(u["net"])], "Strategy": ["Model-targeted", "Untargeted"]})
+    med_rules = alt.Chart(meds).mark_rule(strokeWidth=1.5).encode(x="x:Q", color=color)
+    zero = alt.Chart(pd.DataFrame({"x": [0]})).mark_rule(color="grey", strokeDash=[5, 4], size=2).encode(x="x:Q")
+    zero_txt = alt.Chart(pd.DataFrame({"x": [0], "t": ["break-even"]})).mark_text(
+        align="left", dx=4, color="grey").encode(x="x:Q", y=alt.value(12), text="t:N")
+    st.altair_chart((curves + med_rules + zero + zero_txt).properties(
+        title="Net benefit across simulations (thin lines = medians, dashed = break-even)", height=320),
+        width="stretch")
 
     # tornado: each input at its own 5th / 95th percentile, others at sidebar values
     tor = []
