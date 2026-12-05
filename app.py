@@ -186,6 +186,22 @@ with tab_roi:
             "which are guesses until an A/B test measures the churn effect.*"
         )
 
+    for label, seg, r, be, other in [
+        (f"Model-targeted (risk ≥ {st.session_state.threshold:.2f})", seg_t, rt, bt, ru),
+        ("Untargeted (all eligible)", seg_u, ru, bu, None),
+    ]:
+        st.subheader(label)
+        c = st.columns(5)
+        c[0].metric("Customers offered", f"{seg['N']:,}")
+        c[1].metric("Net benefit", money(r["net"]),
+                    None if other is None else f"{money(r['net'] - other['net'])} vs untargeted")
+        c[2].metric("ROI", f"{r['roi']:.0%}",
+                    None if other is None else f"{(r['roi'] - other['roi']) * 100:+.0f} pts")
+        c[3].metric("Net per customer", f"${r['per_customer']:,.2f}",
+                    None if other is None else f"{r['per_customer'] - other['per_customer']:+,.2f}")
+        c[4].metric("Break-even churn cut", f"{be:.1%}",
+                    help="Relative churn reduction among takers at which net benefit = 0")
+
     st.markdown("#### How the targeting cut-off changes the answer")
     st.caption("Dashed line = your current cut-off. Dot = peak; shaded band = cut-offs within 2% of the peak.")
     rule = alt.Chart(pd.DataFrame({"x": [st.session_state.threshold]})).mark_rule(
