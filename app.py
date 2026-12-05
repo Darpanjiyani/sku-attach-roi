@@ -99,6 +99,23 @@ for th in np.round(np.arange(0.0, 0.86, 0.05), 2):
 curve = pd.DataFrame(rows)
 best_net = curve.loc[curve["Net benefit ($)"].idxmax()]
 best_roi = curve.loc[curve["ROI"].idxmax()]
+NEAR_BEST = 0.02  # cut-offs within 2% of the peak count as "near-best"; the peaks are flat
+
+
+def near_best(field: str) -> pd.DataFrame:
+    """Contiguous run of cut-offs around the peak whose value is within NEAR_BEST of it."""
+    i = int(curve[field].idxmax())
+    peak = curve.loc[i, field]
+    ok = curve[field] >= peak - abs(peak) * NEAR_BEST
+    lo = hi = i
+    while lo - 1 >= 0 and ok.iloc[lo - 1]:
+        lo -= 1
+    while hi + 1 < len(curve) and ok.iloc[hi + 1]:
+        hi += 1
+    return curve.iloc[lo:hi + 1]
+
+
+band_net, band_roi = near_best("Net benefit ($)"), near_best("ROI")
 
 
 # Monte Carlo (shared by the recommendation and the Monte Carlo tab)
@@ -125,6 +142,10 @@ def simulate(a_items: tuple, threshold: float, n_sims: int):
 n_sims = st.session_state.get("n_sims", 10_000)
 draws, ranges, t, u = simulate(tuple(sorted(a.items())), st.session_state.threshold, n_sims)
 loss_t, loss_u = float((t["net"] < 0).mean()), float((u["net"] < 0).mean())
+# Risk at the cut-offs the banner recommends (not just the current slider setting)
+rec_loss = {}
+for name, th in [("roi", float(best_roi["Risk cut-off"])), ("net", float(best_net["Risk cut-off"]))]:
+    rec_loss[name] = float((simulate(tuple(sorted(a.items())), th, n_sims)[2]["net"] < 0).mean())
 
 tab_roi, tab_mc, tab_attach = st.tabs(["ROI calculator", "Monte Carlo risk", "Attach rates"])
 
@@ -141,64 +162,60 @@ with tab_roi:
         st.error("**Recommendation:** under these assumptions no cut-off makes money. Don't run the offer; "
                  "test the churn effect first.")
     else:
-        worst = max(loss_t, loss_u)
-        th_now = st.session_state.threshold
-        risk = (f"At your current cut-off ({th_now:.2f}) or untargeted, the offer loses money in under "
-                f"{int(np.ceil(worst * 100))}% of simulated scenarios."
+        def span(band):
+            a0, a1 = band["Risk cut-off"].min(), band["Risk cut-off"].max()
+            return f"{a0:.2f}" if a0 == a1 else f"{a0:.2f}–{a1:.2f}"
+
+        roi_lo, roi_hi = band_roi["ROI"].min(), band_roi["ROI"].max()
+        net_lo, net_hi = band_net["Net benefit ($)"].min(), band_net["Net benefit ($)"].max()
+        everyone = band_net["Risk cut-off"].min() == 0.0
+        worst = max(rec_loss.values())
+        risk = (f"At either recommended cut-off, the offer loses money in under {int(np.ceil(worst * 100))}% "
+                "of simulated scenarios."
                 if worst < 0.05 else
-                f"Risk check at your current cut-off ({th_now:.2f}): the offer loses money in {loss_t:.0%} of "
-                f"simulated scenarios (untargeted: {loss_u:.0%}).")
+                f"Risk check: the offer loses money in {rec_loss['roi']:.0%} of simulated scenarios at the "
+                f"best-ROI cut-off and {rec_loss['net']:.0%} at the best-dollars cut-off.")
         st.success(
-            f"**Recommendation:** target at risk ≥ {best_roi['Risk cut-off']:.2f} for the best ROI "
-            f"({best_roi['ROI']:.0%}, {best_roi['Customers']:,.0f} customers). If the goal is total dollars, "
-            f"use ≥ {best_net['Risk cut-off']:.2f} ({money(best_net['Net benefit ($)'])}, "
-            f"{best_net['Customers']:,.0f} customers"
-            + (", almost the same as offering to everyone" if best_net["Customers"] >= 0.9 * seg_u["N"] else "")
-            + f"). {risk}  \n*Based on the sidebar assumptions, which are guesses until an A/B test measures the churn effect.*"
+            f"**Recommendation:** for the best ROI, target customers at risk ≥ **{span(band_roi)}** "
+            f"(ROI {roi_lo:.0%}–{roi_hi:.0%}, peak at {best_roi['Risk cut-off']:.2f}). "
+            f"For the most total dollars, use a cut-off of **{span(band_net)}** "
+            f"({money(net_lo)}–{money(net_hi)}"
+            + (", about the same as offering to everyone" if everyone else "")
+            + "). Prefer total dollars unless the budget is capped. "
+            f"{risk}  \n*Ranges = cut-offs within {NEAR_BEST:.0%} of the peak. Based on the sidebar assumptions, "
+            "which are guesses until an A/B test measures the churn effect.*"
         )
 
-    for label, seg, r, be, other in [
-        (f"Model-targeted (risk ≥ {st.session_state.threshold:.2f})", seg_t, rt, bt, ru),
-        ("Untargeted (all eligible)", seg_u, ru, bu, None),
-    ]:
-        st.subheader(label)
-        c = st.columns(5)
-        c[0].metric("Customers offered", f"{seg['N']:,}")
-        c[1].metric("Net benefit", money(r["net"]),
-                    None if other is None else f"{money(r['net'] - other['net'])} vs untargeted")
-        c[2].metric("ROI", f"{r['roi']:.0%}",
-                    None if other is None else f"{(r['roi'] - other['roi']) * 100:+.0f} pts")
-        c[3].metric("Net per customer", f"${r['per_customer']:,.2f}",
-                    None if other is None else f"{r['per_customer'] - other['per_customer']:+,.2f}")
-        c[4].metric("Break-even churn cut", f"{be:.1%}",
-                    help="Relative churn reduction among takers at which net benefit = 0")
-
     st.markdown("#### How the targeting cut-off changes the answer")
-    st.caption("Dashed line = your current cut-off. Labeled points = the best cut-off for each goal.")
+    st.caption("Dashed line = your current cut-off. Dot = peak; shaded band = cut-offs within 2% of the peak.")
     rule = alt.Chart(pd.DataFrame({"x": [st.session_state.threshold]})).mark_rule(
         color="grey", strokeDash=[4, 3]).encode(x="x:Q")
-    base = alt.Chart(curve).encode(x=alt.X("Risk cut-off:Q", title="Risk cut-off"))
+    base = alt.Chart(curve).encode(x=alt.X("Risk cut-off:Q", title="Risk cut-off", scale=alt.Scale(domain=[0, 0.85], nice=False)))
 
-    def best_mark(row, field, label, fmt, color):
+    def best_mark(row, band, field, label, fmt, color):
+        rng_txt = f"{band['Risk cut-off'].min():.2f}–{band['Risk cut-off'].max():.2f}"
+        shade = alt.Chart(pd.DataFrame({"x0": [max(band["Risk cut-off"].min() - 0.02, 0.0)],
+                                        "x1": [band["Risk cut-off"].max() + 0.02]})).mark_rect(
+            color=color, opacity=0.12).encode(x="x0:Q", x2="x1:Q")
         d = pd.DataFrame([{"Risk cut-off": row["Risk cut-off"], field: row[field],
-                           "label": f"{label}: ≥ {row['Risk cut-off']:.2f} ({fmt(row[field])})"}])
+                           "label": f"{label}: {rng_txt} (peak {fmt(row[field])})"}])
         pt = alt.Chart(d).mark_point(size=160, filled=True, color=color, stroke="black", strokeWidth=1).encode(
             x="Risk cut-off:Q", y=f"{field}:Q")
         txt = alt.Chart(d).mark_text(align="left", dx=10, dy=-12, fontWeight="bold", color=color).encode(
             x="Risk cut-off:Q", y=f"{field}:Q", text="label:N")
-        return pt + txt
+        return shade + pt + txt
 
     c1, c2 = st.columns(2)
-    c1.altair_chart((base.mark_line(point=True, color=BLUE).encode(
+    c1.altair_chart((base.mark_line(point=alt.OverlayMarkDef(color=BLUE), color=BLUE).encode(
         y=alt.Y("Net benefit ($):Q", title="Net benefit ($)"),
         tooltip=["Risk cut-off", alt.Tooltip("Net benefit ($)", format="$,.0f"), "Customers"]) + rule
-        + best_mark(best_net, "Net benefit ($)", "Most dollars", money, BLUE))
+        + best_mark(best_net, band_net, "Net benefit ($)", "Most dollars", money, BLUE))
         .properties(title="Net benefit: more customers, more total dollars", height=300),
         width="stretch")
-    c2.altair_chart((base.mark_line(point=True, color=ORANGE).encode(
+    c2.altair_chart((base.mark_line(point=alt.OverlayMarkDef(color=ORANGE), color=ORANGE).encode(
         y=alt.Y("ROI:Q", axis=alt.Axis(format="%")),
         tooltip=["Risk cut-off", alt.Tooltip("ROI", format=".0%"), "Customers"]) + rule
-        + best_mark(best_roi, "ROI", "Best ROI", lambda v: f"{v:.0%}", ORANGE))
+        + best_mark(best_roi, band_roi, "ROI", "Best ROI", lambda v: f"{v:.0%}", ORANGE))
         .properties(title="ROI: tighter targeting, better return per dollar", height=300),
         width="stretch")
 
