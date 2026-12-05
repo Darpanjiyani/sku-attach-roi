@@ -4,6 +4,8 @@ Which add-on services do telecom customers buy, which ones go with lower churn, 
 
 This project answers that on IBM's public Telco Customer Churn dataset (7,043 customers, 7 add-on SKUs). It has three parts: SQL and pandas for attach rates, a scikit-learn model for churn risk, and a formula-driven Excel cost-benefit model for the offer.
 
+**Interactive dashboard:** `streamlit run app.py`. Use the risk-threshold slider and the assumption inputs to recalculate ROI, break-even and a 10,000-run Monte Carlo live. Its default view matches the Excel base case, and a test checks that.
+
 ![Attach rate and churn by add-on](outputs/figures/attach_and_churn.png)
 
 ## Results
@@ -115,7 +117,8 @@ pip install -r requirements.txt
 python src/get_data.py      # downloads the CSV into data/
 python src/run_all.py       # attach rates -> churn model -> Excel workbook
 python src/monte_carlo.py   # 10,000-scenario risk analysis (needs the recalculated workbook)
-pytest -q                   # 7 tests, including SQL vs pandas, Excel vs Python, and Monte Carlo checks
+streamlit run app.py        # interactive dashboard
+pytest -q                   # 8 tests, including SQL vs pandas, Excel vs Python, Monte Carlo and app checks
 ```
 
 Excel recalculates the workbook when you open it. The Excel-vs-Python checks (and `monte_carlo.py`) need calculated values, so the tests are skipped and the script stops until the workbook has been opened and saved in Excel or recalculated with LibreOffice.
@@ -129,6 +132,7 @@ src/attach_analysis.py        SQLite + pandas cross-check, SciPy chi-square, imp
 src/churn_model.py            baseline vs logistic vs gradient boosting, out-of-fold risk scores, calibration
 src/build_roi_workbook.py     builds the formula-driven Excel model with openpyxl
 src/monte_carlo.py            Excel-matched ROI rebuild, 10,000-scenario simulation, tornado ranking
+app.py                        Streamlit dashboard: threshold slider, assumption inputs, live ROI and Monte Carlo
 tests/test_pipeline.py        data, SQL/pandas, model and workbook checks
 outputs/                      CSVs, metrics JSON, figures, Excel model
 ```

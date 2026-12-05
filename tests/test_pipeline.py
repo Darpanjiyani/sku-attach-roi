@@ -84,3 +84,15 @@ def test_monte_carlo_is_reproducible():
     assert all(np.array_equal(a[k], b[k]) for k in a)
     for k, (lo, _, hi, _) in mc.ASSUMPTIONS.items():
         assert a[k].min() >= lo and a[k].max() <= hi
+
+
+def test_streamlit_app_base_case_matches_excel():
+    """The dashboard's default view must show the Excel base case."""
+    pytest.importorskip("streamlit")
+    from streamlit.testing.v1 import AppTest
+    app = Path(__file__).resolve().parents[1] / "app.py"
+    at = AppTest.from_file(str(app), default_timeout=60).run()
+    assert not at.exception
+    vals = {(i, m.label): m.value for i, m in enumerate(at.metric)}
+    assert vals[(1, "Net benefit")] == "$30,869" and vals[(2, "ROI")] == "266%"
+    assert vals[(6, "Net benefit")] == "$39,870" and vals[(7, "ROI")] == "236%"

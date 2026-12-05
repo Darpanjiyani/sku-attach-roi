@@ -46,3 +46,13 @@ def to_sqlite(df: pd.DataFrame) -> sqlite3.Connection:
 
 def run_sql(con: sqlite3.Connection, name: str) -> pd.DataFrame:
     return pd.read_sql_query((SQL / name).read_text(), con)
+
+
+APP_DATA = OUT / "app_customers.csv"
+APP_COLS = ["Contract", "InternetService", "OnlineSecurity", "MonthlyCharges", "Churn", "churn_risk"]
+
+
+def build_app_data() -> None:
+    """Small file the Streamlit app reads (the raw CSV is not committed)."""
+    df = load().merge(pd.read_csv(OUT / "risk_scores.csv"), on="customerID")
+    df[APP_COLS].to_csv(APP_DATA, index=False)

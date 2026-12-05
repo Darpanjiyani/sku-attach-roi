@@ -81,7 +81,7 @@ def segments() -> dict:
 def roi(seg: dict, a: dict) -> dict:
     """The Excel 'ROI Model' column, line by line. Works on numbers or numpy arrays."""
     N, R, p, price = seg["N"], seg["R"], seg["p"], seg["price"]
-    months, horizon = FIXED["months"], FIXED["horizon"]
+    months, horizon = a.get("months", FIXED["months"]), a.get("horizon", FIXED["horizon"])
     T = N * a["uptake"]                                      # customers who accept
     saved = T * p * a["reduction"]                           # churners saved
     retained = saved * R * a["margin"] * horizon             # margin kept from saved customers
@@ -91,6 +91,17 @@ def roi(seg: dict, a: dict) -> dict:
     cost = T * price * a["cost_pct"] * months + a["fixed"]
     net = benefit - cost
     return {"net": net, "roi": net / cost, "per_customer": net / N, "cost": cost, "benefit": benefit}
+
+
+def break_even(seg: dict, a: dict) -> float:
+    """Churn reduction at which net benefit = 0 (the Excel 'Break-even' row)."""
+    N, R, p, price = seg["N"], seg["R"], seg["p"], seg["price"]
+    months, horizon = a.get("months", FIXED["months"]), a.get("horizon", FIXED["horizon"])
+    T = N * a["uptake"]
+    paid = a["conversion"] * price * a["margin"] * max(horizon - months, 0)
+    cost = T * price * a["cost_pct"] * months + a["fixed"]
+    denom = T * p * (R * a["margin"] * horizon + paid)
+    return (cost - T * (1 - p) * paid) / denom if denom else float("nan")
 
 
 def check_against_excel(segs: dict) -> None:
