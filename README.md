@@ -2,11 +2,72 @@
 
 Which add-on services do telecom customers buy, which ones go with lower churn, and would it pay to give at-risk customers an add-on for free?
 
-This project answers that on IBM's public Telco Customer Churn dataset (7,043 customers, 7 add-on SKUs). It has three parts: SQL and pandas for attach rates, a scikit-learn model for churn risk, and a formula-driven Excel cost-benefit model for the offer.
+**Live demo: [sku-attach-roi-darpan.streamlit.app](https://sku-attach-roi-darpan.streamlit.app/)**
 
-**Live demo: [sku-attach-roi-darpan.streamlit.app](https://sku-attach-roi-darpan.streamlit.app/)** (or run `streamlit run app.py`). Use the risk-threshold slider and the assumption inputs to recalculate ROI, break-even and a 10,000-run Monte Carlo live. Its default view matches the Excel base case, and a test checks that.
+## The problem
+
+A telecom company sells a core plan plus add-on SKUs (security, backup, tech support, streaming). Customers churn, and the retention team proposes a familiar idea: *"Give at-risk customers an add-on free for six months, since customers with add-ons churn less."* Before anyone spends the budget, finance needs answers to these questions:
+
+- **Which add-ons actually go with lower churn?** Attach rates and churn gaps differ a lot between SKUs, and the dataset has no price list to value them with.
+- **Who should get the offer?** Giving it to everyone is expensive. Targeting needs a churn-risk model that is accurate *and* well calibrated, because its scores feed straight into the cost math.
+- **Does it pay, and how sure are we?** The ROI depends on guesses: uptake, how much churn actually falls, margin. A single-point spreadsheet hides how wrong those guesses could be.
+- **Correlation isn't causation.** Customers who buy security add-ons may simply be more loyal to begin with.
+
+## The solution at a glance
+
+Built on IBM's public Telco Customer Churn dataset (7,043 customers, 7 add-on SKUs), the project answers these in four connected parts:
+
+1. **Attach analysis (SQL + pandas):** attach rates and churn gaps per SKU, chi-square significance, and implied SKU prices recovered by regression.
+2. **Churn-risk model (scikit-learn):** a baseline vs logistic regression vs gradient boosting comparison, with out-of-fold, calibrated risk scores for every customer.
+3. **Excel ROI model:** a formula-driven workbook (112 formulas, 0 errors) that compares a model-targeted offer with an untargeted one and finds the **break-even churn reduction**.
+4. **Monte Carlo risk analysis:** 10,000 scenarios over the uncertain assumptions, checked to match the Excel base case to the cent.
+
+A **Streamlit dashboard** puts it all behind a risk-threshold slider and assumption inputs, so ROI, break-even and the Monte Carlo recalculate live. Its default view matches the Excel base case, and a test checks that.
 
 ![Attach rate and churn by add-on](outputs/figures/attach_and_churn.png)
+
+## Architecture
+
+```mermaid
+flowchart LR
+    SRC[IBM Telco churn CSV<br/>get_data.py] --> LOAD[load + clean<br/>common.py]
+
+    subgraph Analysis["src/run_all.py"]
+        LOAD --> SQL[(SQLite in-memory)]
+        SQL -->|sql/attach_rates.sql<br/>sql/attach_by_contract.sql| ATT[attach_analysis.py<br/>SQL vs pandas cross-check,<br/>chi-square, implied prices]
+        LOAD --> CM[churn_model.py<br/>baseline / logistic / GBM,<br/>out-of-fold risk scores]
+        CM -->|risk_scores.csv| WB[build_roi_workbook.py<br/>formula-driven Excel]
+        LOAD --> WB
+    end
+
+    ATT --> OUT[(outputs/<br/>CSVs, metrics, figures)]
+    CM --> OUT
+    WB --> XL[Attach_Rate_ROI_Model.xlsx]
+    XL -->|base case must match<br/>to the cent| MC[monte_carlo.py<br/>10,000 scenarios + tornado]
+    MC --> OUT
+    OUT --> APP[Streamlit app<br/>app.py]
+    MC -. same ROI functions .-> APP
+```
+
+## How it's implemented
+
+- **Data:** [`src/get_data.py`](src/get_data.py) downloads the IBM CSV. [`src/common.py`](src/common.py) fixes the one known data issue (blank `TotalCharges` for the 11 customers with zero tenure), asserts that customer IDs are unique, and loads the data into an in-memory SQLite database.
+- **Attach rates:** [`sql/attach_rates.sql`](sql/attach_rates.sql) uses a CTE plus `UNION ALL` to unpivot the 7 SKUs, and [`sql/attach_by_contract.sql`](sql/attach_by_contract.sql) bands add-on counts by contract and ranks them with a window function. [`src/attach_analysis.py`](src/attach_analysis.py) recomputes the same numbers in pandas and asserts they match. It then runs SciPy chi-square tests, and regresses `MonthlyCharges` on the services each customer holds to recover each SKU's implied price.
+- **Churn model:** [`src/churn_model.py`](src/churn_model.py) compares a class-prior baseline, logistic regression and gradient boosting using 5-fold stratified CV and a 25% holdout. It writes out-of-fold risk scores (`risk_scores.csv`) and a calibration-by-decile table.
+- **ROI workbook:** [`src/build_roi_workbook.py`](src/build_roi_workbook.py) uses openpyxl to write a `Customers` sheet, an `Inputs` sheet (each assumption in a labelled cell with its reason), and model sheets built only from `COUNTIFS` / `AVERAGEIFS` / `IFERROR` formulas. Change any input and Excel recalculates.
+- **Monte Carlo:** [`src/monte_carlo.py`](src/monte_carlo.py) rebuilds the Excel formulas in Python and **stops if the base case differs from the workbook**. It then draws 10,000 triangular scenarios (seed 2026) and runs both strategies through the same scenarios.
+- **Dashboard:** [`app.py`](app.py) (Streamlit + Altair) imports the same `roi` and `break_even` functions as the Monte Carlo, so the app and the analysis can't drift apart.
+- **Tests:** [`tests/test_pipeline.py`](tests/test_pipeline.py) checks the data, SQL vs pandas, the model, Excel vs Python, the Monte Carlo and the app.
+
+## Design decisions and trade-offs
+
+- **Logistic regression over gradient boosting.** They tie on cross-validated AUC (0.844 each), and logistic regression is easier to explain to finance. It also gives an adjusted odds ratio for OnlineSecurity (0.81) that controls for contract and tenure.
+- **Calibration matters as much as AUC.** The risk scores feed the cost math directly, so they have to mean what they say. Out-of-fold scores track actual churn within about 5 points per decile.
+- **Excel formulas, not pasted values.** Finance can audit every number and change any assumption. The cost is keeping Python and Excel in sync, which is handled by a cent-level match check plus tests.
+- **Lead with break-even, not ROI.** ROI depends on guesses. "The offer pays for itself if it cuts churn by about 4% or more" is a claim someone can check with an A/B test.
+- **Assume a conservative effect.** The raw churn gap for OnlineSecurity is 27 points, but that's an association. The model uses a 15% relative reduction and states clearly that an A/B test is needed.
+- **Same scenarios for both strategies.** Running targeted and untargeted through identical Monte Carlo draws makes the head-to-head comparison fair, rather than mixing in noise from separate random draws.
+- **Recover prices from the data.** With no price list, a regression on `MonthlyCharges` recovers SKU prices with R² = 0.9988, which beats hard-coding guesses.
 
 ## Results
 
@@ -109,6 +170,10 @@ Rank correlation agrees: 0.93 for churn reduction, 0.31 for uptake, under 0.16 f
 - **The 15% churn reduction is deliberately below what the data suggests.** Customers with OnlineSecurity churn at 14.6% vs 41.8% without, but that is an association, not proof the add-on prevents churn. The logistic model, which controls for contract, tenure and other services, puts the adjusted odds ratio at 0.81. Measuring the offer's real effect would need an A/B test.
 - **"Churn" in this dataset means leaving within the last month.** The model scores risk at a single snapshot, not over time.
 - **The dataset is a public IBM sample**, not live company data.
+
+## Tech stack
+
+Python · SQLite (CTEs, window functions) · pandas · NumPy · SciPy · scikit-learn · openpyxl (Excel) · matplotlib · Streamlit · Altair · pytest
 
 ## Run it
 
